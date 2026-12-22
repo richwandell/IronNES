@@ -26,7 +26,7 @@ fn main() {
         0xea, 0xca, 0xd0, 0xfb, 0x60
     ];
 
-    let (_bus_ref, cpu_ref, ppu_ref, state_ref) = create_system();
+    let (cpu_ref, state_ref) = create_system();
 
     state_ref.as_ref().borrow_mut().load(game_code, 0x0600);
     cpu_ref.as_ref().borrow_mut().reset();
@@ -34,7 +34,6 @@ fn main() {
     let mut game = SnakeGame::new(
         state_ref.clone(),
         cpu_ref.clone(),
-        ppu_ref.clone()
     );
 
     game.start();

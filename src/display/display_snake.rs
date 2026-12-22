@@ -6,7 +6,7 @@ use piston::event_loop::{Events, EventSettings};
 use piston::input::{RenderArgs, RenderEvent, UpdateEvent};
 use crate::display::display::{Game, NesSystem};
 use crate::display::{EMU_HEIGHT, EMU_WIDTH};
-use crate::{COLOR_BLACK, COLOR_BLUE, COLOR_CYAN, COLOR_GRAY, COLOR_GREEN, COLOR_MAGENTA, COLOR_RED, COLOR_WHITE, COLOR_YELLOW, Cpu, Ppu, State};
+use crate::{COLOR_BLACK, COLOR_BLUE, COLOR_CYAN, COLOR_GRAY, COLOR_GREEN, COLOR_MAGENTA, COLOR_RED, COLOR_WHITE, COLOR_YELLOW, Cpu, State};
 use std::cell::RefCell;
 use std::rc::Rc;
 use rand::{Rng, thread_rng};
@@ -31,8 +31,8 @@ fn color(byte: u8) -> [u8; 4] {
 
 impl SnakeGame {
 
-    pub fn new(state: Rc<RefCell<State>>, cpu: Rc<RefCell<Cpu>>, ppu: Rc<RefCell<Ppu>>) -> SnakeGame {
-        SnakeGame(NesSystem::new(state, cpu, ppu, EMU_WIDTH, EMU_HEIGHT, 0))
+    pub fn new(state: Rc<RefCell<State>>, cpu: Rc<RefCell<Cpu>>) -> SnakeGame {
+        SnakeGame(NesSystem::new(state, cpu, EMU_WIDTH, EMU_HEIGHT, 0))
     }
 
     fn render(&mut self,
@@ -125,13 +125,12 @@ impl Game for SnakeGame {
 
             if let Some(_args) = e.update_args() {
                 if running {
-                    let mut ppu = self.0.ppu.as_ref().borrow_mut();
                     let mut cpu = self.0.cpu.as_ref().borrow_mut();
 
                     let val = rng.as_ref().borrow_mut().gen_range(1, 16);
                     cpu.write(0xfe, val);
 
-                    let _ = advance(&mut ppu, &mut cpu);
+                    let _ = advance(&mut cpu);
                 }
             }
         }

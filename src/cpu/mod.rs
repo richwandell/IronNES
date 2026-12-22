@@ -1,4 +1,5 @@
 pub(crate) mod cpu_6502;
+#[cfg(test)]
 mod tests;
 mod instructions;
 
@@ -113,24 +114,7 @@ pub(crate) enum AddressModes {
 }
 
 
-use crate::bus::clock;
-use crate::cpu::cpu_6502::Cpu;
-use crate::ppu::Ppu;
-use crate::state::State;
-
-
-pub(crate) fn cpu_loop(cpu: &mut Cpu) {
-    loop {
-        if let Err(_) = cpu.clock() {
-            break
-        }
-    }
-}
-
-pub(crate) fn real_loop(ppu: &mut Ppu, cpu: &mut Cpu) {
-    loop {
-        if let Err(_) = clock(ppu, cpu) {
-            break
-        }
-    }
+#[cfg(test)]
+pub(crate) fn real_loop(cpu: &mut crate::cpu::cpu_6502::Cpu) {
+    while crate::bus::clock(cpu).is_ok() {}
 }

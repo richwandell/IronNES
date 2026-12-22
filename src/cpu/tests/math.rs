@@ -1,4 +1,3 @@
-use std::borrow::BorrowMut;
 
 
 
@@ -8,9 +7,9 @@ use crate::cpu::tests::create_devices;
 
 
 fn run_test_code(code: Vec<u8>, offset: u16) -> Vec<u8> {
-    create_devices!(ppu, cpu);
+    create_devices!(cpu);
     cpu.get_state_mut().load(code, 0);
-    real_loop(&mut ppu, &mut cpu);
+    real_loop(&mut cpu);
     let state = cpu.get_state();
     state.cpu_ram.clone()
 }

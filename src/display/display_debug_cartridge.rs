@@ -6,17 +6,16 @@ use std::io::Write;
 use std::rc::Rc;
 
 use graphics::{clear, Image, Transformed};
-use image::{ImageBuffer, Rgba};
 use opengl_graphics::{GlyphCache, Texture, TextureSettings};
 use piston::{Button, Key, PressEvent};
 use piston::event_loop::{Events, EventSettings};
 use piston::input::{RenderArgs, RenderEvent, UpdateEvent};
 
-use crate::{Cpu, Ppu, State};
+use crate::{Cpu, State};
 use crate::advance;
 use crate::bus::system_clock;
 use crate::display::{EMU_HEIGHT, EMU_WIDTH};
-use crate::display::display::{Game, get_scaled_context, NesSystem};
+use crate::display::display::{Game, NesSystem, pixel_texture_settings};
 use crate::display::draw_debug::{draw_cart_debug, draw_debug};
 
 struct Debug {
@@ -31,12 +30,11 @@ impl NesDebugCartridge {
     pub fn new(
         state: Rc<RefCell<State>>,
         cpu: Rc<RefCell<Cpu>>,
-        ppu: Rc<RefCell<Ppu>>,
         visible_pages: Vec<u16>,
         event_settings: EventSettings,
     ) -> NesDebugCartridge {
         NesDebugCartridge(
-            NesSystem::new(state, cpu, ppu, EMU_WIDTH, EMU_HEIGHT, 300),
+            NesSystem::new(state, cpu, EMU_WIDTH, EMU_HEIGHT, 300),
             Debug {
                 data: HashMap::default(),
                 visible_pages,
@@ -60,7 +58,6 @@ impl NesDebugCartridge {
 
     fn render(
         &mut self, args: RenderArgs,
-        mut d_img: &mut ImageBuffer<Rgba<u8>, Vec<u8>>,
         mut texture: &mut Texture
     ) {
         let disassembly = self.get_disassembly();
@@ -84,13 +81,7 @@ impl NesDebugCartridge {
                 // let context = get_scaled_context(c);
 
 
-                for row in 0..EMU_HEIGHT {
-                    for col in 0..EMU_WIDTH {
-                        d_img.put_pixel(col, row, state.screen[row as usize][col as usize]);
-                    }
-                }
-
-                texture.update(&d_img);
+                texture.update(&state.ppu.screen);
                 Image::new().draw(texture, &context.draw_state, context.transform, gl);
             });
         }
@@ -104,10 +95,7 @@ impl Game for NesDebugCartridge {
     fn start(&mut self) {
         let settings = self.1.event_settings;
         let mut events = Events::new(settings);
-        let mut d_img = ImageBuffer::from_fn(EMU_WIDTH, EMU_HEIGHT, |x, y| {
-            image::Rgba([255, 255, 255, 255])
-        });
-        let mut texture = Texture::from_image(&d_img, &TextureSettings::new());
+        let mut texture = Texture::from_image(&self.0.state.borrow().ppu.screen, &pixel_texture_settings());
         // Main loop
         let mut running = false;
         let mut updated = false;
@@ -119,9 +107,8 @@ impl Game for NesDebugCartridge {
                         if key.eq(&Key::Space) {
                             running = !running;
                         } else {
-                            let mut ppu = self.0.ppu.as_ref().borrow_mut();
                             let mut cpu = self.0.cpu.as_ref().borrow_mut();
-                            let _ = system_clock(&mut ppu, &mut cpu);
+                            let _ = system_clock(&mut cpu);
                         }
                     }
                     _ => {}
@@ -129,14 +116,13 @@ impl Game for NesDebugCartridge {
             }
 
             if let Some(args) = e.render_args() {
-                self.render(args, &mut d_img, &mut texture);
+                self.render(args, &mut texture);
             }
 
             if let Some(_args) = e.update_args() {
                 if running {
-                    let mut ppu = self.0.ppu.as_ref().borrow_mut();
                     let mut cpu = self.0.cpu.as_ref().borrow_mut();
-                    let _ = system_clock(&mut ppu, &mut cpu);
+                    let _ = system_clock(&mut cpu);
                     updated = true;
                 }
             }

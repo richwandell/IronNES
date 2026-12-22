@@ -1,13 +1,12 @@
 
 use crate::cpu::Flags::{I, B, C, Z, V, N, D};
 use crate::cpu::tests::create_devices;
-use crate::ppu::Ppu;
 
 
 
 #[test]
 fn test_flags() {
-    create_devices!(ppu, cpu);
+    create_devices!(cpu);
 
     cpu.set_flag(C, true);
     assert_eq!(cpu.status, 1);

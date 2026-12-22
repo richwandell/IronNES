@@ -1,124 +1,135 @@
-use std::cell::{RefCell, RefMut};
-use std::rc::Rc;
-use graphics::math::add;
+//! The CPU address space and the master clock that ties the CPU and PPU together.
+//!
+//! Without a cartridge the address space is a flat 64K of RAM, which the small
+//! demo programs rely on. With a cartridge it is the NES memory map.
+
 use crate::cpu::cpu_6502::Cpu;
-use crate::ppu::Ppu;
 use crate::state::State;
-use crate::mapper::Mapper;
 
-const RAM: u16 = 0x0000;
-const RAM_MIRRORS_END: u16 = 0x1FFF;
-const PPU_REGISTERS: u16 = 0x2000;
-const PPU_REGISTERS_MIRRORS_END: u16 = 0x3FFF;
+pub(crate) fn mem_read(state: &mut State, addr: u16) -> u8 {
+    let cart = match state.cartridge.as_mut() {
+        None => return state.cpu_ram[addr as usize],
+        Some(cart) => cart,
+    };
 
-pub(crate) fn mem_read(state: &State, addr: u16, read_only: bool) -> u8 {
-
-    let mut data: u8 = 0x00;
-    if state.cartridge.is_none() {
-        if addr >= 0x0000 && addr <= 0xFFFF {
-            data = state.cpu_ram[addr as usize];
-        } else if addr >= 0x2000 && addr <= 0x3fff {
-            data = state.ppu_ram[addr as usize];
-        }
-        return data;
+    match addr {
+        0x0000..=0x1FFF => state.cpu_ram[(addr & 0x07FF) as usize],
+        0x2000..=0x3FFF => state.ppu.cpu_read(cart, addr & 0x0007),
+        0x4016 => state.controllers[0].read(),
+        0x4017 => state.controllers[1].read(),
+        // APU and test registers
+        0x4000..=0x5FFF => 0,
+        0x6000..=0xFFFF => cart.cpu_read(addr),
     }
+}
 
-    let mut mapped_addr = 0;
-    let mut mapper = state.get_mapper();
+/// Reads memory without the side effects that hardware registers have (for debuggers)
+pub fn mem_peek(state: &State, addr: u16) -> u8 {
+    let cart = match state.cartridge.as_ref() {
+        None => return state.cpu_ram[addr as usize],
+        Some(cart) => cart,
+    };
 
-    if mapper.cpu_map_read(state, addr, &mut mapped_addr) {
-        data = state.get_cartridge().v_prg_memory[mapped_addr as usize];
-    } else if addr >= 0x0000 && addr <= 0x1FFF {
-        let location = addr & 0x07ff;
-        data = state.cpu_ram[location as usize];
-    } else if addr >= 0x2000 && addr <= 0x3fff {
-        let location = addr & 0x0007;
-        data = state.ppu_ram[location as usize];
+    match addr {
+        0x0000..=0x1FFF => state.cpu_ram[(addr & 0x07FF) as usize],
+        0x6000..=0xFFFF => cart.cpu_read(addr),
+        _ => 0,
     }
-    return data;
 }
 
 pub(crate) fn mem_write(state: &mut State, addr: u16, data: u8) {
     if state.cartridge.is_none() {
-        if  addr >= 0x0000 && addr <= 0xFFFF {
-            state.cpu_ram[addr as usize] = data;
-        } else if addr >= 0x2000 && addr <= 0x3fff {
-            state.ppu_ram[addr as usize] = data;
-        }
-    } else {
-        let mut mapped_addr = 0;
-        let mut mapper = state.get_mapper();
-
-        if mapper.cpu_map_write(state, addr, &mut mapped_addr) {
-            let mut cart = state.cartridge.as_ref().expect("Missing cart").as_ref().borrow_mut();
-            cart.v_prg_memory[mapped_addr as usize] = data;
-        } else if  addr >= 0x0000 && addr <= 0x1FFF {
-            let location = addr & 0x07ff;
-            state.cpu_ram[location as usize] = data;
-        } else if addr >= 0x2000 && addr <= 0x3fff {
-            let location = addr & 0x0007;
-            state.ppu_ram[location as usize] = data;
-        }
+        state.cpu_ram[addr as usize] = data;
+        return;
     }
-}
 
-pub(crate) fn reset(state: &mut State, ppu: &mut Ppu, cpu: &mut Cpu) {
-    cpu.reset();
-    state.n_system_clock_counter = 0;
-}
-
-pub(crate) fn clock(ppu: &mut Ppu, cpu: &mut Cpu) -> Result<(), ()>{
-    ppu.clock();
-    if cpu.get_state_mut().n_system_clock_counter % 3 == 0 {
-        if let Err(_) = cpu.clock() {
-            return Err(());
-        }
-    }
-    cpu.get_state_mut().n_system_clock_counter += 1;
-    return Ok(());
-}
-
-pub fn advance(ppu: &mut Ppu, cpu: &mut Cpu) -> Result<(), ()>{
-    loop {
-        ppu.clock();
-        if cpu.get_state_mut().n_system_clock_counter % 3 == 0 {
-            if let Err(_) = cpu.clock() {
-                return Err(());
-            } else if cpu.cycles == 0 {
-                return Ok(())
+    match addr {
+        0x0000..=0x1FFF => state.cpu_ram[(addr & 0x07FF) as usize] = data,
+        0x2000..=0x3FFF => {
+            if let Some(cart) = state.cartridge.as_mut() {
+                state.ppu.cpu_write(cart, addr & 0x0007, data);
             }
         }
-        cpu.get_state_mut().n_system_clock_counter += 1;
+        0x4014 => oam_dma(state, data),
+        0x4016 => {
+            state.controllers[0].write(data);
+            state.controllers[1].write(data);
+        }
+        // APU and test registers
+        0x4000..=0x5FFF => {}
+        0x6000..=0xFFFF => {
+            if let Some(cart) = state.cartridge.as_mut() {
+                cart.cpu_write(addr, data);
+            }
+        }
     }
 }
 
-pub fn system_clock(ppu: &mut Ppu, cpu: &mut Cpu) -> Result<(), ()>{
-    loop {
-        ppu.clock();
-        if cpu.get_state_mut().n_system_clock_counter % 3 == 0 {
-            let _ = cpu.clock();
+fn oam_dma(state: &mut State, page: u8) {
+    for offset in 0..256u16 {
+        let value = mem_read(state, ((page as u16) << 8) | offset);
+        state.ppu.write_oam(value);
+    }
+    state.dma_stall = 513;
+}
+
+pub fn reset(cpu: &mut Cpu) {
+    cpu.reset();
+    let mut state = cpu.get_state_mut();
+    state.n_system_clock_counter = 0;
+    state.dma_stall = 0;
+    state.ppu.reset();
+}
+
+/// Advances the system by one PPU dot. The CPU runs at a third of that rate.
+pub fn clock(cpu: &mut Cpu) -> Result<(), ()> {
+    let at_boundary = cpu.cycles == 0;
+    let (cpu_turn, stalled, nmi) = {
+        let mut state = cpu.get_state_mut();
+        let state = &mut *state;
+        state.ppu.clock(state.cartridge.as_ref());
+
+        let cpu_turn = state.n_system_clock_counter % 3 == 0;
+        state.n_system_clock_counter = state.n_system_clock_counter.wrapping_add(1);
+
+        // DMA and interrupts only take effect between instructions
+        let between = cpu_turn && at_boundary;
+        let stalled = between && state.dma_stall > 0;
+        if stalled {
+            state.dma_stall -= 1;
         }
-        cpu.get_state_mut().n_system_clock_counter += 1;
-        if ppu.frame_complete {
-            ppu.frame_complete = false;
+        let nmi = between && !stalled && state.ppu.take_nmi();
+        (cpu_turn, stalled, nmi)
+    };
+
+    if cpu_turn && !stalled {
+        if nmi {
+            cpu.nmi();
+        }
+        cpu.clock()?;
+    }
+    Ok(())
+}
+
+/// Runs until the current CPU instruction has finished
+pub fn advance(cpu: &mut Cpu) -> Result<(), ()> {
+    loop {
+        let cpu_turn = cpu.get_state().n_system_clock_counter % 3 == 0;
+        clock(cpu)?;
+        if cpu_turn && cpu.cycles == 0 {
             return Ok(());
         }
     }
 }
 
-pub struct Bus {
-    pub(crate) cpu: Option<Rc<RefCell<Cpu>>>,
-    pub(crate) ppu: Option<Rc<RefCell<Ppu>>>,
-    pub(crate) state: Option<Rc<RefCell<State>>>,
-}
-
-impl Bus {
-
-    pub fn new() -> Bus {
-        Bus {
-            cpu: None,
-            ppu: None,
-            state: None
+/// Runs until the PPU has finished drawing a frame
+pub fn system_clock(cpu: &mut Cpu) -> Result<(), ()> {
+    loop {
+        clock(cpu)?;
+        let mut state = cpu.get_state_mut();
+        if state.ppu.frame_complete {
+            state.ppu.frame_complete = false;
+            return Ok(());
         }
     }
 }

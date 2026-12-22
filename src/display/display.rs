@@ -3,8 +3,8 @@ use std::rc::Rc;
 use glutin_window::GlutinWindow as Window;
 use graphics::{Transformed};
 use graphics::Context;
-use opengl_graphics::{GlGraphics};
-use crate::{Cpu, Ppu, State};
+use opengl_graphics::{Filter, GlGraphics, TextureSettings};
+use crate::{Cpu, State};
 use crate::display::{EMU_HEIGHT, EMU_WIDTH};
 
 pub(crate) fn get_scaled_context(c: Context) -> Context {
@@ -14,18 +14,18 @@ pub(crate) fn get_scaled_context(c: Context) -> Context {
     c.scale(x_scaler, y_scaler)
 }
 
+// Keeps the pixels sharp when the picture is scaled up
+pub(crate) fn pixel_texture_settings() -> TextureSettings {
+    TextureSettings::new().filter(Filter::Nearest)
+}
+
 pub struct NesSystem {
     pub(crate) window: Window,
     pub(crate) gl: GlGraphics,
     pub(crate) state: Rc<RefCell<State>>,
     pub(crate) cpu: Rc<RefCell<Cpu>>,
-    pub(crate) ppu: Rc<RefCell<Ppu>>
 }
 
 pub trait Game {
     fn start(&mut self);
 }
-
-
-
-
