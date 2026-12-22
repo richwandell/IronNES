@@ -14,7 +14,7 @@ fn main() {
     let _ = file.read_to_end(&mut buffer);
 
     let file_slice = &buffer[0x0010..0x4000];
-    let (_bus_ref, cpu_ref, ppu_ref, state_ref) = create_system();
+    let (cpu_ref, state_ref) = create_system();
 
     {
         let mut state = state_ref.as_ref().borrow_mut();
@@ -30,7 +30,6 @@ fn main() {
     let mut game = NesDebug::new(
         state_ref.clone(),
         cpu_ref.clone(),
-        ppu_ref.clone(),
         vec![0x0000, 0x8000],
         EventSettings {
             max_fps: 60,

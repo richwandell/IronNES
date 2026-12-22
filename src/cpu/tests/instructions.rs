@@ -11,18 +11,15 @@ stx $00
 inc $00
     */
     let code = vec![0xA2, 0xff, 0x86, 0x00, 0xE6, 0x00];
-    let (_bus_ref, cpu_ref, _ppu_ref, state_ref) = create_system();
+    let (cpu_ref, state_ref) = create_system();
+    state_ref.borrow_mut().load(code, 0);
 
-    {
-        let mut state = state_ref.as_ref().borrow_mut();
-        state.load(code, 0);
+    let mut cpu = cpu_ref.borrow_mut();
+    cpu.reset();
+    // The reset sequence, then the three instructions
+    for _ in 0..4 {
+        let _ = advance(&mut cpu);
     }
 
-    let mut cpu = cpu_ref.as_ref().borrow_mut();
-    let mut ppu = _ppu_ref.as_ref().borrow_mut();
-    let _ = advance(&mut ppu, &mut cpu);
-    let _ = advance(&mut ppu, &mut cpu);
-    let _ = advance(&mut ppu, &mut cpu);
-
-    assert_eq!(1, 1);
+    assert_eq!(state_ref.borrow().cpu_ram[0], 0);
 }

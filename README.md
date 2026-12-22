@@ -19,3 +19,18 @@ Completed the nes specific instructions by running `nestest` and comparing with 
 found [here](https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/nestest.log)
 
 <img width="700" src="assets/nestest.gif" />
+
+## Playing games
+
+    cargo run --release -- path/to/game.nes
+    cargo run --release --bin kong            # loads assets/kong.nes
+
+| NES | Keyboard |
+|-----|----------|
+| D-pad | Arrow keys |
+| A / B | X / Z |
+| Start / Select | Enter / Right Shift |
+| Pause / Reset | P / R |
+| Quit | Esc |
+
+Mappers 0 (NROM), 2 (UxROM) and 3 (CNROM) are supported. There is no sound yet.

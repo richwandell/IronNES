@@ -12,7 +12,7 @@ use piston::{Button, Key, PressEvent};
 use piston::event_loop::{Events, EventSettings};
 use piston::input::{RenderArgs, RenderEvent, UpdateEvent};
 
-use crate::{Cpu, Ppu, State};
+use crate::{Cpu, State};
 use crate::advance;
 use crate::display::{EMU_HEIGHT, EMU_WIDTH};
 use crate::display::display::{Game, NesSystem};
@@ -32,14 +32,13 @@ impl NesDebug {
     pub fn new(
         state: Rc<RefCell<State>>,
         cpu: Rc<RefCell<Cpu>>,
-        ppu: Rc<RefCell<Ppu>>,
         visible_pages: Vec<u16>,
         event_settings: EventSettings,
         start_instruction: u16,
         last_instruction: u16
     ) -> NesDebug {
         NesDebug(
-            NesSystem::new(state, cpu, ppu, EMU_WIDTH, EMU_HEIGHT, 0),
+            NesSystem::new(state, cpu, EMU_WIDTH, EMU_HEIGHT, 0),
             Debug {
                 data: HashMap::default(),
                 visible_pages,
@@ -108,14 +107,13 @@ impl Game for NesDebug {
 
         {
             let mut cpu = self.0.cpu.as_ref().borrow_mut();
-            let mut ppu = self.0.ppu.as_ref().borrow_mut();
             if self.1.start_instruction != 0x0000 {
                 while cpu.pc != self.1.start_instruction {
                     let write_string = hex::encode(&cpu.pc.to_be_bytes());
                     if let Err(e) = writeln!(file, "{}", write_string.to_uppercase()) {
                         eprintln!("Couldn't write to file: {}", e);
                     }
-                    let _ = advance(&mut ppu, &mut cpu);
+                    let _ = advance(&mut cpu);
                 }
             }
         }
@@ -127,14 +125,13 @@ impl Game for NesDebug {
                         if key.eq(&Key::Space) {
                             running = !running;
                         } else {
-                            let mut ppu = self.0.ppu.as_ref().borrow_mut();
                             let mut cpu = self.0.cpu.as_ref().borrow_mut();
                             let write_string = hex::encode(&cpu.pc.to_be_bytes());
                             if let Err(e) = writeln!(file, "{}", write_string.to_uppercase()) {
                                 eprintln!("Couldn't write to file: {}", e);
                             }
 
-                            let _ = advance(&mut ppu, &mut cpu);
+                            let _ = advance(&mut cpu);
                         }
                     }
                     _ => {}
@@ -147,14 +144,13 @@ impl Game for NesDebug {
 
             if let Some(_args) = e.update_args() {
                 if running {
-                    let mut ppu = self.0.ppu.as_ref().borrow_mut();
                     let mut cpu = self.0.cpu.as_ref().borrow_mut();
                     let write_string = hex::encode(&cpu.pc.to_be_bytes());
                     if let Err(e) = writeln!(file, "{}", write_string.to_uppercase()) {
                         eprintln!("Couldn't write to file: {}", e);
                     }
 
-                    let _ = advance(&mut ppu, &mut cpu);
+                    let _ = advance(&mut cpu);
                 }
             }
 

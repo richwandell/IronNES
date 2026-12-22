@@ -1,7 +1,5 @@
-use std::cell::RefCell;
 use std::fs::File;
 use std::io::Read;
-use std::rc::Rc;
 use piston::EventSettings;
 use nes_emulator::{create_system};
 use nes_emulator::display::display::Game;
@@ -10,11 +8,11 @@ use nes_emulator::cartridge::Cartridge;
 
 fn main() {
     let cart = Cartridge::new("assets/nestest.nes");
-    let (_bus_ref, cpu_ref, ppu_ref, state_ref) = create_system();
+    let (cpu_ref, state_ref) = create_system();
 
     {
         let mut state = state_ref.as_ref().borrow_mut();
-        state.connect_cartridge(Some(Rc::new(RefCell::new(cart))));
+        state.connect_cartridge(cart);
     }
     {
         let mut cpu = cpu_ref.as_ref().borrow_mut();
@@ -24,7 +22,6 @@ fn main() {
     let mut game = NesDebugCartridge::new(
         state_ref.clone(),
         cpu_ref.clone(),
-        ppu_ref.clone(),
         vec![0x0000, 0x8000],
         EventSettings {
             max_fps: 60,

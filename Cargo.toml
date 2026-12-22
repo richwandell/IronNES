@@ -3,6 +3,7 @@ name = "nes_emulator"
 version = "0.1.0"
 authors = ["Rich Wandell <richwandell@gmail.com>"]
 edition = "2018"
+default-run = "nes_emulator"
 
 # See more keys And their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

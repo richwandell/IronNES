@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use std::rc::Rc;
 
-use crate::bus::{mem_read, mem_write};
+use crate::bus::{mem_peek, mem_read, mem_write};
 use crate::cpu::Flags::{U, I, B, C, Z, V, N, D};
 use crate::cpu::{Flags, Opcodes, AddressModes};
 
@@ -73,7 +73,7 @@ impl Cpu {
         if self.cycles == 0 {
             self.opcode = self.read(self.pc);
             self.set_flag(U, true);
-            self.pc += 1;
+            self.pc = self.pc.wrapping_add(1);
             self.cycles = self.lookup[self.opcode as usize].cycles as u8;
 
             let additional_cycle1 = match self.lookup[self.opcode as usize].addr {
@@ -159,9 +159,9 @@ impl Cpu {
                 Opcodes::Rra => self.rra(),
             };
 
-            self.cycles += additional_cycle1;
+            // The page crossing penalty only applies to instructions that just read
             if additional_cycle2 {
-                self.cycles += 1;
+                self.cycles += additional_cycle1;
             }
 
             self.set_flag(U, true);
@@ -169,8 +169,9 @@ impl Cpu {
         self.clock_count += 1;
         self.cycles -= 1;
 
-        let mut state = self.state.as_ref().expect("Missing state").as_ref().borrow_mut();
-        if self.pc as usize == state.code_end && self.cycles == 0 {
+        // Raw programs stop when they run off the end of their code
+        let state = self.state.as_ref().expect("Missing state").as_ref().borrow();
+        if state.cartridge.is_none() && self.pc as usize == state.code_end && self.cycles == 0 {
             return Err(());
         }
         return Ok(());
@@ -206,7 +207,7 @@ impl Cpu {
 
     fn read(&mut self, a: u16) -> u8 {
         let mut state = self.state.as_ref().expect("Missing state").as_ref().borrow_mut();
-        mem_read(&mut state, a, false)
+        mem_read(&mut state, a)
     }
 
     pub fn write(&mut self, a: u16, d: u8) {
@@ -226,7 +227,7 @@ impl Cpu {
         self.x = 0;
         self.y = 0;
         self.stkp = 0xFD;
-        self.status = 0x00 | U as u8;
+        self.status = U as u8 | I as u8;
 
         // Clear internal helper variables
         self.addr_rel = 0x0000;
@@ -244,46 +245,59 @@ impl Cpu {
         return self.fetched;
     }
 
-    fn irq(&mut self) {
-        if self.get_flag(I) == false {
-            self.write(0x0100 + self.stkp as u16, ((self.pc >> 8) & 0x00FF) as u8);
-            self.stkp -= 1;
-            self.write(0x0100 + self.stkp as u16, (self.pc & 0x00FF) as u8);
-            self.stkp -= 1;
-            self.set_flag(B, false);
-            self.set_flag(U, true);
-            self.set_flag(I, true);
-            self.write(0x0100 + self.stkp as u16, self.status);
-            self.stkp -= 1;
-            // Read new program counter location from fixed address
-            self.addr_abs = 0xFFFE;
-            let lo = self.read(self.addr_abs + 0);
-            let hi = self.read(self.addr_abs + 1);
-            self.pc = ((hi << 8) | lo) as u16;
+    fn push(&mut self, value: u8) {
+        self.write(0x0100 + self.stkp as u16, value);
+        self.stkp = self.stkp.wrapping_sub(1);
+    }
 
-            // IRQs take time
+    fn pull(&mut self) -> u8 {
+        self.stkp = self.stkp.wrapping_add(1);
+        self.read(0x0100 + self.stkp as u16)
+    }
+
+    fn read_word(&mut self, addr: u16) -> u16 {
+        let lo = self.read(addr) as u16;
+        let hi = self.read(addr.wrapping_add(1)) as u16;
+        (hi << 8) | lo
+    }
+
+    // Reads the byte at the program counter and moves past it
+    fn next_byte(&mut self) -> u8 {
+        let value = self.read(self.pc);
+        self.pc = self.pc.wrapping_add(1);
+        value
+    }
+
+    fn next_word(&mut self) -> u16 {
+        let lo = self.next_byte() as u16;
+        let hi = self.next_byte() as u16;
+        (hi << 8) | lo
+    }
+
+    fn interrupt(&mut self, vector: u16, from_brk: bool) {
+        self.push((self.pc >> 8) as u8);
+        self.push((self.pc & 0x00FF) as u8);
+        let mut status = self.status | U as u8;
+        if from_brk {
+            status |= B as u8;
+        } else {
+            status &= !(B as u8);
+        }
+        self.push(status);
+        self.set_flag(I, true);
+        self.pc = self.read_word(vector);
+    }
+
+    pub(crate) fn irq(&mut self) {
+        if !self.get_flag(I) {
+            self.interrupt(0xFFFE, false);
             self.cycles = 7;
         }
     }
 
-    fn nmi(&mut self) {
-        self.write(0x0100 + self.stkp as u16, ((self.pc >> 8) & 0x00FF) as u8);
-        self.stkp -= 1;
-        self.write(0x0100 + self.stkp as u16, (self.pc & 0x00FF) as u8);
-        self.stkp -= 1;
-        self.set_flag(B, false);
-        self.set_flag(U, true);
-        self.set_flag(I, true);
-
-        self.write(0x0100 + self.stkp as u16, self.status);
-        self.stkp -= 1;
-        self.addr_abs = 0xFFFA;
-        let lo = self.read(self.addr_abs + 0);
-        let hi = self.read(self.addr_abs + 1);
-
-        self.pc = ((hi << 8) | lo) as u16;
-
-        self.cycles = 8;
+    pub(crate) fn nmi(&mut self) {
+        self.interrupt(0xFFFA, false);
+        self.cycles = 7;
     }
 
     fn imp(&mut self) -> u8 {
@@ -298,124 +312,73 @@ impl Cpu {
     }
 
     fn zp0(&mut self) -> u8 {
-        self.addr_abs = self.read(self.pc) as u16;
-        self.pc += 1;
-        self.addr_abs &= 0x00FF;
+        self.addr_abs = self.next_byte() as u16;
         0
     }
 
     fn zpx(&mut self) -> u8 {
-        self.addr_abs = (self.read(self.pc).wrapping_add(self.x)) as u16;
-        self.pc += 1;
-        self.addr_abs &= 0x00FF;
+        self.addr_abs = self.next_byte().wrapping_add(self.x) as u16;
         0
     }
 
     fn zpy(&mut self) -> u8 {
-        self.addr_abs = (self.read(self.pc).wrapping_add(self.y)) as u16;
-        self.pc += 1;
-        self.addr_abs &= 0x00FF;
+        self.addr_abs = self.next_byte().wrapping_add(self.y) as u16;
         0
     }
 
     fn rel(&mut self) -> u8 {
-        self.addr_rel = self.read(self.pc) as u16;
-        self.pc += 1;
-        if self.addr_rel & 0x80 > 0 {
-            self.addr_rel |= 0xFF00;
-        }
-        return 0;
+        // Sign extended so that it can be added with wrapping arithmetic
+        self.addr_rel = self.next_byte() as i8 as u16;
+        0
     }
 
     fn abs(&mut self) -> u8 {
-        let lo = self.read(self.pc) as u16;
-        self.pc += 1;
-        let hi = self.read(self.pc) as u16;
-        self.pc += 1;
+        self.addr_abs = self.next_word();
+        0
+    }
 
-        self.addr_abs = (hi << 8) | lo;
-
-        return 0;
+    // Returns 1 when indexing carries into the next page
+    fn indexed(&mut self, base: u16, index: u8) -> u8 {
+        self.addr_abs = base.wrapping_add(index as u16);
+        ((self.addr_abs & 0xFF00) != (base & 0xFF00)) as u8
     }
 
     fn abx(&mut self) -> u8 {
-        let lo = self.read(self.pc) as u16;
-        self.pc += 1;
-        let hi = self.read(self.pc) as u16;
-        self.pc += 1;
-
-        self.addr_abs = (hi << 8) | lo;
-        self.addr_abs += self.x as u16;
-
-        if (self.addr_abs & 0xFF00) != (hi << 8) {
-            return 1;
-        } else {
-            return 0;
-        }
+        let base = self.next_word();
+        self.indexed(base, self.x)
     }
 
     fn aby(&mut self) -> u8 {
-        let lo = self.read(self.pc) as u16;
-        self.pc += 1;
-        let hi = self.read(self.pc) as u16;
-        self.pc += 1;
-
-        self.addr_abs = (hi << 8) | lo;
-        self.addr_abs = self.addr_abs.wrapping_add(self.y as u16);
-
-        if (self.addr_abs & 0xFF00) != (hi << 8) {
-            return 1;
-        } else {
-            return 0;
-        }
+        let base = self.next_word();
+        self.indexed(base, self.y)
     }
 
-    #[allow(arithmetic_overflow)]
     fn ind(&mut self) -> u8 {
-        let ptr_lo = self.read(self.pc) as u16;
-        self.pc += 1;
-        let ptr_hi = self.read(self.pc) as u16;
-        self.pc += 1;
+        let ptr = self.next_word();
+        // Hardware bug: the high byte is read from the same page as the low byte
+        let hi_ptr = (ptr & 0xFF00) | (ptr.wrapping_add(1) & 0x00FF);
+        let lo = self.read(ptr) as u16;
+        let hi = self.read(hi_ptr) as u16;
+        self.addr_abs = (hi << 8) | lo;
+        0
+    }
 
-        let ptr = (ptr_hi << 8) | ptr_lo;
-
-        if ptr_lo == 0x00FF {
-            self.addr_abs = ((self.read(ptr & 0xFF00) as u16) << 8) | self.read(ptr + 0) as u16;
-        } else {
-            self.addr_abs = ((self.read(ptr + 1) as u16) << 8) | self.read(ptr + 0) as u16;
-        }
-
-        return 0;
+    fn zero_page_word(&mut self, addr: u8) -> u16 {
+        let lo = self.read(addr as u16) as u16;
+        let hi = self.read(addr.wrapping_add(1) as u16) as u16;
+        (hi << 8) | lo
     }
 
     fn izx(&mut self) -> u8 {
-        let t = self.read(self.pc) as u16;
-        self.pc += 1;
-
-        let addr = t + self.x as u16;
-        let lo = self.read(addr & 0x00FF) as u16;
-        let hi = self.read((addr + 1) & 0x00FF) as u16;
-
-        self.addr_abs = (hi << 8) | lo;
-
-        return 0;
+        let t = self.next_byte().wrapping_add(self.x);
+        self.addr_abs = self.zero_page_word(t);
+        0
     }
 
     fn izy(&mut self) -> u8 {
-        let t = self.read(self.pc) as u16;
-        self.pc += 1;
-
-        let lo = self.read(t & 0x00FF) as u16;
-        let hi = self.read((t + 1) & 0x00FF) as u16;
-
-        self.addr_abs = (hi << 8) | lo;
-        self.addr_abs = self.addr_abs.wrapping_add(self.y as u16);
-
-        if self.addr_abs & 0xFF00 != (hi << 8) {
-            return 1;
-        }
-
-        return 0;
+        let t = self.next_byte();
+        let base = self.zero_page_word(t);
+        self.indexed(base, self.y)
     }
 
     fn adc(&mut self) -> bool {
@@ -490,122 +453,47 @@ impl Cpu {
         return false;
     }
 
-    fn bcc(&mut self) -> bool {
-        if self.get_flag(C) == false {
+    fn branch(&mut self, condition: bool) -> bool {
+        if condition {
             self.cycles += 1;
-            let rel = self.addr_rel as i16;
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
+            self.addr_abs = self.pc.wrapping_add(self.addr_rel);
 
             if self.addr_abs & 0xFF00 != self.pc & 0xFF00 {
                 self.cycles += 1;
             }
             self.pc = self.addr_abs;
         }
+        false
+    }
 
-        return false;
+    fn bcc(&mut self) -> bool {
+        let c = !self.get_flag(C);
+        self.branch(c)
     }
 
     fn bcs(&mut self) -> bool {
-        if self.get_flag(C) == true {
-            self.cycles += 1;
-
-            let rel = self.addr_rel as i16;
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
-
-            if self.addr_abs & 0xFF00 != self.pc & 0xFF00 {
-                self.cycles += 1;
-            }
-            self.pc = self.addr_abs;
-        }
-
-        return false;
+        let c = self.get_flag(C);
+        self.branch(c)
     }
 
     fn beq(&mut self) -> bool {
-        if self.get_flag(Z) == true {
-            self.cycles += 1;
-
-            let rel = self.addr_rel as i16;
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
-
-            if self.addr_abs & 0xFF00 != self.pc & 0xFF00 {
-                self.cycles += 1;
-            }
-            self.pc = self.addr_abs;
-        }
-
-        return false;
+        let c = self.get_flag(Z);
+        self.branch(c)
     }
 
     fn bmi(&mut self) -> bool {
-        if self.get_flag(N) == true {
-            self.cycles += 1;
-            let rel = self.addr_rel as i16;
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
-
-            if self.addr_abs & 0xFF00 != self.pc & 0xFF00 {
-                self.cycles += 1;
-            }
-            self.pc = self.addr_abs;
-        }
-
-        return false;
+        let c = self.get_flag(N);
+        self.branch(c)
     }
 
     fn bne(&mut self) -> bool {
-        if self.get_flag(Z) == false {
-            self.cycles += 1;
-            let rel = self.addr_rel as i16;
-
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
-
-            if (self.addr_abs & 0xFF00) != (self.pc & 0xFF00) {
-                self.cycles += 1;
-            }
-            self.pc = self.addr_abs;
-        }
-
-        return false;
+        let c = !self.get_flag(Z);
+        self.branch(c)
     }
 
     fn bpl(&mut self) -> bool {
-        if self.get_flag(N) == false {
-            self.cycles += 1;
-
-            let rel = self.addr_rel as i16;
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
-
-            if self.addr_abs & 0xFF00 != self.pc & 0xFF00 {
-                self.cycles += 1;
-            }
-            self.pc = self.addr_abs;
-        }
-
-        return false;
+        let c = !self.get_flag(N);
+        self.branch(c)
     }
 
     fn bit(&mut self) -> bool {
@@ -620,77 +508,19 @@ impl Cpu {
     }
 
     fn brk(&mut self) -> bool {
-        self.pc += 1;
-
-        self.set_flag(I, true);
-
-        self.write((0x0100 + self.stkp as u16) as u16, ((self.pc >> 8) & 0x00FF) as u8);
-
-        if self.stkp > 0 {
-            self.stkp -= 1;
-        }
-
-        self.write((0x0100 + self.stkp as u16) as u16, (self.pc & 0x00FF) as u8);
-        if self.stkp > 0 {
-            self.stkp -= 1;
-        }
-
-        self.set_flag(B, true);
-
-        self.write((0x0100 + self.stkp as u16) as u16, self.status);
-
-        if self.stkp > 0 {
-            self.stkp -= 1;
-        }
-
-        self.set_flag(B, false);
-
-        let a = ((self.read(0xFFFF) as u16) << 8) as u8;
-
-        self.pc = self.read(0xFFFE) as u16 | (a) as u16;
-
-        return false;
+        // The immediate address mode has already skipped the padding byte
+        self.interrupt(0xFFFE, true);
+        false
     }
 
     fn bvc(&mut self) -> bool {
-        if self.get_flag(V) == false {
-            self.cycles += 1;
-            let rel = self.addr_rel as i16;
-
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
-
-            if self.addr_abs & 0xFF00 != self.pc & 0xFF00 {
-                self.cycles += 1;
-            }
-            self.pc = self.addr_abs;
-        }
-
-        return false;
+        let c = !self.get_flag(V);
+        self.branch(c)
     }
 
     fn bvs(&mut self) -> bool {
-        if self.get_flag(V) == true {
-            self.cycles += 1;
-
-            let rel = self.addr_rel as i16;
-
-            if rel > 0 {
-                self.addr_abs = self.pc + rel.abs() as u16;
-            } else {
-                self.addr_abs = self.pc - rel.abs() as u16;
-            }
-
-            if self.addr_abs & 0xFF00 != self.pc & 0xFF00 {
-                self.cycles += 1;
-            }
-            self.pc = self.addr_abs;
-        }
-
-        return false;
+        let c = self.get_flag(V);
+        self.branch(c)
     }
 
     /**
@@ -846,14 +676,12 @@ impl Cpu {
     }
 
     fn jsr(&mut self) -> bool {
-        self.pc -= 1;
-        self.write(0x0100 + self.stkp as u16, ((self.pc >> 8) & 0x00FF) as u8);
-        self.stkp -= 1;
-        self.write(0x0100 + self.stkp as u16, (self.pc & 0x00FF) as u8);
-        self.stkp -= 1;
+        let ret = self.pc.wrapping_sub(1);
+        self.push((ret >> 8) as u8);
+        self.push((ret & 0x00FF) as u8);
 
         self.pc = self.addr_abs;
-        return false;
+        false
     }
 
     /**
@@ -906,9 +734,7 @@ impl Cpu {
         let data = self.fetched.wrapping_sub(1);
         self.write(self.addr_abs, data);
 
-        if data <= self.a {
-            self.set_flag(C, true);
-        }
+        self.set_flag(C, data <= self.a);
 
         let tmp = self.a.wrapping_sub(data);
         self.set_flag(Z, tmp == 0x00);
@@ -1020,16 +846,7 @@ impl Cpu {
     }
 
     fn nop(&mut self) -> bool {
-        match self.opcode {
-            0x04 | 0x44 | 0x64 | 0x14 | 0x34 | 0x54 | 0x74 | 0xd4 | 0xf4 | 0x0c | 0x1c
-            | 0x3c | 0x5c | 0x7c | 0xdc | 0xfc => {
-                self.fetch();
-                self.addr_abs = self.addr_abs.wrapping_add(1);
-                return true;
-            }
-            _ => {}
-        }
-        return false;
+        true
     }
 
     fn ora(&mut self) -> bool {
@@ -1045,35 +862,25 @@ impl Cpu {
     }
 
     fn pha(&mut self) -> bool {
-        self.write(0x0100 + self.stkp as u16, self.a);
-        self.stkp -= 1;
-
-        return false;
+        self.push(self.a);
+        false
     }
 
     fn php(&mut self) -> bool {
-        self.write(0x0100 + self.stkp as u16, self.status | B as u8 | U as u8);
-        self.set_flag(B, false);
-        self.set_flag(U, false);
-        self.stkp -= 1;
-
-        return false;
+        self.push(self.status | B as u8 | U as u8);
+        false
     }
 
     fn pla(&mut self) -> bool {
-        self.stkp += 1;
-        self.a = self.read(0x0100 + self.stkp as u16);
+        self.a = self.pull();
         self.set_flag(Z, self.a == 0x00);
         self.set_flag(N, self.a & 0x80 > 0);
-
-        return false;
+        false
     }
 
     fn plp(&mut self) -> bool {
-        self.stkp += 1;
-        self.status = self.read(0x0100 + self.stkp as u16);
-        self.set_flag(U, true);
-        return false;
+        self.status = (self.pull() & !(B as u8)) | U as u8;
+        false
     }
 
     fn rol(&mut self) -> bool {
@@ -1117,43 +924,18 @@ impl Cpu {
     }
 
     fn rti(&mut self) -> bool {
-        self.stkp += 1;
-        self.status = self.read(0x0100 + self.stkp as u16);
-        self.status &= !(B as u8);
-        self.status &= !(U as u8);
-        self.stkp += 1;
-        self.pc = self.read(0x0100 + self.stkp as u16) as u16;
-        self.stkp += 1;
-        self.pc |= (self.read(0x0100 + self.stkp as u16) as u16) << 8;
-
-        return false;
+        self.plp();
+        let lo = self.pull() as u16;
+        let hi = self.pull() as u16;
+        self.pc = (hi << 8) | lo;
+        false
     }
 
-    /**
-    * Return to subroutine
-    * https://sites.google.com/site/6502asembly/6502-instruction-set/rts
-    uint8_t olc6502::RTS()
-    {
-    	stkp++;
-    	pc = (uint16_t)read(0x0100 + stkp);
-    	stkp++;
-    	pc |= (uint16_t)read(0x0100 + stkp) << 8;
-
-    	pc++;
-    	return 0;
-    }
-    */
     fn rts(&mut self) -> bool {
-        self.stkp += 1;
-        self.pc = self.read(0x0100 + self.stkp as u16) as u16;
-        self.stkp += 1;
-
-        let tmp = (self.read(0x0100 + self.stkp as u16) as u16) << 8;
-        self.pc |= tmp;
-
-        self.pc += 1;
-
-        return false;
+        let lo = self.pull() as u16;
+        let hi = self.pull() as u16;
+        self.pc = ((hi << 8) | lo).wrapping_add(1);
+        false
     }
 
     fn sec(&mut self) -> bool {
@@ -1230,6 +1012,10 @@ impl Cpu {
         return false;
     }
 
+    fn peek(&self, addr: u16) -> u8 {
+        mem_peek(&self.get_state(), addr)
+    }
+
     pub(crate) fn disassemble(&mut self) -> HashMap<u32, String> {
         let mut addr: u32 = 0;
         let stop_addr = 0xFFFF;
@@ -1242,7 +1028,7 @@ impl Cpu {
             let hex_str = hex::encode(&addr.to_be_bytes());
             let mut dis_string = format!("${}: ", &hex_str[hex_str.len()-4..]);
 
-            let opcode = self.read(addr as u16);
+            let opcode = self.peek(addr as u16);
             addr += 1;
 
             dis_string = format!("{}{} ", dis_string, self.lookup[opcode as usize].name);
@@ -1250,61 +1036,61 @@ impl Cpu {
             if self.lookup[opcode as usize].addr == AddressModes::Imp {
                 dis_string = format!("{}{}", dis_string, "{IMP}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Imm {
-                let value = self.read(addr as u16);
+                let value = self.peek(addr as u16);
                 addr += 1;
                 dis_string = format!("{}#${} {}", dis_string, hex::encode(&value.to_be_bytes()), "{IMM}")
             } else if self.lookup[opcode as usize].addr == AddressModes::Zp0 {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
                 dis_string = format!("{}${} {}", dis_string, hex::encode(&lo.to_be_bytes()), "{ZP0}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Zpx {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
                 dis_string = format!("{}${}, X {}", dis_string, hex::encode(&lo.to_be_bytes()), "{ZPX}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Zpy {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
                 dis_string = format!("{}${}, Y {}", dis_string, hex::encode(&lo.to_be_bytes()), "{ZPY}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Izx {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
                 dis_string = format!("{}(${}, X) {}", dis_string, hex::encode(&lo.to_be_bytes()), "{IZX}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Izy {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
                 dis_string = format!("{}(${}, Y) {}", dis_string, hex::encode(&lo.to_be_bytes()), "{IZY}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Abs {
-                let lo = self.read(addr as u16) as u16;
+                let lo = self.peek(addr as u16) as u16;
                 addr += 1;
-                let hi = self.read(addr as u16) as u16;
+                let hi = self.peek(addr as u16) as u16;
                 addr += 1;
-                let value = (hi << 8 | lo) as u8;
+                let value = hi << 8 | lo;
                 dis_string = format!("{}${} {}", dis_string, hex::encode(&value.to_be_bytes()), "{ABS}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Abx {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
-                let hi = self.read(addr as u16);
+                let hi = self.peek(addr as u16);
                 addr += 1;
-                let value = (((hi as u16) << 8) | lo as u16) as u8;
+                let value = ((hi as u16) << 8) | lo as u16;
                 dis_string = format!("{}${}, X {}", dis_string, hex::encode(&value.to_be_bytes()), "{ABX}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Aby {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
-                let hi = self.read(addr as u16);
+                let hi = self.peek(addr as u16);
                 addr += 1;
-                let value = (((hi as u16) << 8) | lo as u16) as u8;
+                let value = ((hi as u16) << 8) | lo as u16;
                 dis_string = format!("{}${}, Y {}", dis_string, hex::encode(&value.to_be_bytes()), "{ABY}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Ind {
-                let lo = self.read(addr as u16);
+                let lo = self.peek(addr as u16);
                 addr += 1;
-                let hi = self.read(addr as u16);
+                let hi = self.peek(addr as u16);
                 addr += 1;
-                let value = (((hi as u16) << 8) | lo as u16) as u8;
+                let value = ((hi as u16) << 8) | lo as u16;
                 dis_string = format!("{}(${}) {}", dis_string, hex::encode(&value.to_be_bytes()), "{IND}");
             } else if self.lookup[opcode as usize].addr == AddressModes::Rel {
-                let value = self.read(addr as u16);
+                let value = self.peek(addr as u16);
                 addr += 1;
-                let addr_value = addr as u16 + value as u16;
+                let addr_value = (addr as u16).wrapping_add(value as i8 as u16);
                 dis_string = format!("{}${} [${}] {}",
                                      dis_string,
                                      hex::encode(&value.to_be_bytes()),
